@@ -50,6 +50,57 @@ final readonly class AssignmentRepository
         $statement->execute([$userId, ...$parameters]);
         $stored = array_map(strval(...), $statement->fetchAll(PDO::FETCH_COLUMN));
 
+        return $this->expand($stored);
+    }
+
+    /**
+     * Resolve multiple places in one round trip per batch. Let the database compare
+     * scopes and sort permissions with the same collation as the single-place query.
+     *
+     * @return array<string, list<string>> Permissions keyed by the requested scope.
+     */
+    public function permissionsForScopes(int $userId, Scope ...$scopes): array
+    {
+        $unique = [];
+        foreach ($scopes as $scope) {
+            $unique[(string) $scope] = $scope;
+        }
+        if (count($unique) === 1) {
+            $scope = reset($unique);
+
+            return [(string) $scope => $this->permissionsOf($userId, $scope)];
+        }
+        $result = [];
+        // Stay below SQLite's limits for compound selects and bound parameters.
+        foreach (array_chunk($unique, 200) as $batch) {
+            $places = $parameters = [];
+            foreach ($batch as $index => $scope) {
+                [, $exact, $kind] = $this->coveringScopes($scope);
+                $places[]         = "SELECT $index AS position_id, ? AS exact_scope, ? AS kind_scope";
+                array_push($parameters, $exact, $kind);
+                $result[$exact] = [];
+            }
+            $statement = $this->connection->prepare(
+                'SELECT DISTINCT p.position_id, rp.permission FROM (' . implode(' UNION ALL ', $places) . ') p'
+                . " JOIN rbac_user_roles ur ON ur.scope IN ('', p.exact_scope, p.kind_scope)"
+                . ' JOIN rbac_role_permissions rp ON rp.role_id = ur.role_id'
+                . ' WHERE ur.user_id = ? ORDER BY p.position_id, rp.permission',
+            );
+            $statement->execute([...$parameters, $userId]);
+            while ($row = $statement->fetch(PDO::FETCH_NUM)) {
+                $result[(string) $batch[(int) $row[0]]][] = (string) $row[1];
+            }
+        }
+
+        return array_map($this->expand(...), $result);
+    }
+
+    /**
+     * @param list<string> $stored
+     * @return list<string>
+     */
+    private function expand(array $stored): array
+    {
         return in_array(Everything::KEY, $stored, true) ? $this->andEverythingElse($stored) : $stored;
     }
 
@@ -171,10 +222,15 @@ final readonly class AssignmentRepository
      */
     private function covering(?Scope $at): array
     {
-        $at    = $at ?? Scope::everywhere();
+        return ['(ur.scope = ? OR ur.scope = ? OR ur.scope = ?)', $this->coveringScopes($at ?? Scope::everywhere())];
+    }
+
+    /** @return array{string, string, string} */
+    private function coveringScopes(Scope $at): array
+    {
         $exact = (string) $at;
         $kind  = $at->isEverywhere() ? '' : $at->type . ':*';
 
-        return ['(ur.scope = ? OR ur.scope = ? OR ur.scope = ?)', ['', $exact, $kind]];
+        return ['', $exact, $kind];
     }
 }

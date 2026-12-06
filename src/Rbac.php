@@ -51,6 +51,24 @@ final class Rbac
             ??= $this->assignments->permissionsOf($userId, $at);
     }
 
+    /** Fill the normal request-local permission entries before checking many places. */
+    public function preloadPermissions(int $userId, Scope ...$scopes): void
+    {
+        $missing = [];
+        foreach ($scopes as $scope) {
+            if (!isset($this->permissionCache[$this->key($userId, $scope)])) {
+                $missing[(string) $scope] = $scope;
+            }
+        }
+        if (!$missing) {
+            return;
+        }
+        $permissions = $this->assignments->permissionsForScopes($userId, ...array_values($missing));
+        foreach ($missing as $name => $scope) {
+            $this->permissionCache[$this->key($userId, $scope)] = $permissions[$name];
+        }
+    }
+
     public function allows(int $userId, string $permission, ?Scope $at = null): bool
     {
         return in_array($permission, $this->permissionsOf($userId, $at), true);
