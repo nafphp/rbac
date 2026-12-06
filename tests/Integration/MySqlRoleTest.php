@@ -8,7 +8,9 @@ use Naf\Rbac\Definition\RoleDefinition;
 use Naf\Rbac\Migrations\M202609200001Rbac;
 use Naf\Rbac\Registry\PermissionRegistry;
 use Naf\Rbac\Registry\RoleRegistry;
+use Naf\Rbac\Repository\AssignmentRepository;
 use Naf\Rbac\Repository\RoleRepository;
+use Naf\Rbac\Scope;
 use PDO;
 use PHPUnit\Framework\TestCase;
 
@@ -33,6 +35,20 @@ final class MySqlRoleTest extends TestCase
             $custom   = $roles->create('editor', 'Editor', '', ['read']);
             self::assertTrue($roles->find($declared)['system']);
             self::assertFalse($roles->find($custom)['system']);
+
+            $assignments = new AssignmentRepository($connection, new PermissionRegistry());
+            $first       = Scope::of('project', 'Alpha');
+            $second      = Scope::of('project', 'beta');
+            $assignments->assign(1, [$declared], $first);
+            foreach ([true, false] as $emulate) {
+                $connection->setAttribute(PDO::ATTR_EMULATE_PREPARES, $emulate);
+                $places = [Scope::everywhere(), $first, Scope::of('project', 'alpha'), $second];
+                $batch  = $assignments->permissionsForScopes(1, ...$places);
+                foreach ($places as $place) {
+                    self::assertSame($assignments->permissionsOf(1, $place), $batch[(string) $place]);
+                }
+            }
+            $assignments->assign(1, [], $first);
 
             $roles->delete($declared);
             self::assertNotNull($roles->find($declared));
